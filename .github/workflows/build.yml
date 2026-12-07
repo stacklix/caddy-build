@@ -5,17 +5,21 @@ on:
   workflow_dispatch:
     inputs:
       caddy_version:
-        description: "Caddy version"
+        description: Caddy version
         required: true
         default: "v2.11.9"
         type: string
 
 permissions:
-  contents: read
+  contents: write
+
+concurrency:
+  group: caddy-build-${{ inputs.caddy_version }}
+  cancel-in-progress: false
 
 jobs:
   build:
-    name: Build Linux AMD64
+    name: Build Caddy Linux AMD64
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -23,6 +27,7 @@ jobs:
       CGO_ENABLED: "0"
       GOOS: linux
       GOARCH: amd64
+      CADDY_VERSION: ${{ inputs.caddy_version }}
 
     steps:
       - name: Setup Go
@@ -37,37 +42,65 @@ jobs:
           xcaddy version
 
       - name: Build Caddy
-        env:
-          CADDY_VERSION: ${{ inputs.caddy_version }}
         run: |
           mkdir -p dist
 
           xcaddy build "$CADDY_VERSION" \
             --with github.com/caddy-dns/alidns \
             --with github.com/mholt/caddy-l4 \
-            --output ./dist/caddy
+            --output ./dist/caddy-linux-amd64
 
       - name: Verify binary
         run: |
           cd dist
 
-          ./caddy version | tee version.txt
-          ./caddy list-modules --packages --versions | tee modules.txt
+          chmod +x caddy-linux-amd64
+
+          ./caddy-linux-amd64 version | tee version.txt
+
+          ./caddy-linux-amd64 list-modules \
+            --packages --versions | tee modules.txt
 
           grep -q 'dns.providers.alidns' modules.txt
           grep -q 'layer4.handlers.proxy' modules.txt
           grep -q 'layer4.handlers.tls' modules.txt
           grep -q 'layer4.matchers.tls' modules.txt
 
-          sha256sum caddy > checksums.txt
+          sha256sum caddy-linux-amd64 > checksums.txt
 
           ls -lh
-          file caddy
+          file caddy-linux-amd64
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: caddy-${{ inputs.caddy_version }}-linux-amd64
           path: dist/
-          retention-days: 30
+          retention-days: 7
           if-no-files-found: error
+
+      - name: Publish Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.caddy_version }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" \
+              dist/caddy-linux-amd64 \
+              dist/checksums.txt \
+              dist/modules.txt \
+              dist/version.txt \
+              --clobber
+          else
+            gh release create "$RELEASE_TAG" \
+              dist/caddy-linux-amd64 \
+              dist/checksums.txt \
+              dist/modules.txt \
+              dist/version.txt \
+              --target "$TARGET_SHA" \
+              --title "Caddy $RELEASE_TAG" \
+              --notes "Custom Caddy build with AliDNS and Layer4." \
+              --latest
+          fi
