@@ -1,0 +1,73 @@
+
+name: Build Caddy
+
+on:
+  workflow_dispatch:
+    inputs:
+      caddy_version:
+        description: "Caddy version"
+        required: true
+        default: "v2.11.9"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Linux AMD64
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    env:
+      CGO_ENABLED: "0"
+      GOOS: linux
+      GOARCH: amd64
+
+    steps:
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+          cache: false
+
+      - name: Install xcaddy
+        run: |
+          go install github.com/caddyserver/xcaddy/cmd/xcaddy@latest
+          xcaddy version
+
+      - name: Build Caddy
+        env:
+          CADDY_VERSION: ${{ inputs.caddy_version }}
+        run: |
+          mkdir -p dist
+
+          xcaddy build "$CADDY_VERSION" \
+            --with github.com/caddy-dns/alidns \
+            --with github.com/mholt/caddy-l4 \
+            --output ./dist/caddy
+
+      - name: Verify binary
+        run: |
+          cd dist
+
+          ./caddy version | tee version.txt
+          ./caddy list-modules --packages --versions | tee modules.txt
+
+          grep -q 'dns.providers.alidns' modules.txt
+          grep -q 'layer4.handlers.proxy' modules.txt
+          grep -q 'layer4.handlers.tls' modules.txt
+          grep -q 'layer4.matchers.tls' modules.txt
+
+          sha256sum caddy > checksums.txt
+
+          ls -lh
+          file caddy
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: caddy-${{ inputs.caddy_version }}-linux-amd64
+          path: dist/
+          retention-days: 30
+          if-no-files-found: error
